@@ -49,6 +49,7 @@ context/
 tools/legacy/auth/
 tools/legacy/archive/
 docs/LEGACY_CLEANUP_REPORT.md
+.agents/skills/browse-open/
 .gemini/
 *.tmp
 *.bak

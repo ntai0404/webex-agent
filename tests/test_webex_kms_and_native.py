@@ -430,16 +430,41 @@ def test_onboarding_priority1_native_runs_before_developer_portal(tmp_path: Path
         def close(self):
             self.closed = True
 
+    class _FakeBrowser:
+        def __init__(self):
+            self.contexts = [_FakeCtx()]
+            self.disconnected = False
+
+        def close(self):
+            self.disconnected = True
+
     class _FakePW:
+        def __init__(self, browser):
+            class _Chromium:
+                def connect_over_cdp(self, url):
+                    assert url == "http://127.0.0.1:4444"
+                    return browser
+
+                def launch_persistent_context(self, *a, **kw):
+                    raise AssertionError("Onboarding must never launch Chrome via Playwright!")
+
+            self.chromium = _Chromium()
+
         def __enter__(self):
-            return object()
+            return self
 
         def __exit__(self, *a):
             return False
 
-    fake_ctx = _FakeCtx()
-    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: _FakePW())
-    monkeypatch.setattr("tools.webex_headless.launch_persistent_context", lambda p, prof, **kw: fake_ctx)
+    skill_dir = repo / ".agents" / "skills" / "browse-open"
+    (skill_dir / "scripts").mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: browse-open\n---\n", encoding="utf-8")
+    (skill_dir / "scripts" / "browse-open.mjs").write_text("// stub\n", encoding="utf-8")
+    (skill_dir / "scripts" / "mcp-server.mjs").write_text("// stub\n", encoding="utf-8")
+
+    fake_browser = _FakeBrowser()
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: _FakePW(fake_browser))
+    monkeypatch.setattr("tools.webex_onboarding._is_cdp_available", lambda url: url == "http://127.0.0.1:4444")
     monkeypatch.setattr(
         "tools.webex_onboarding._automate_developer_oauth",
         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Priority #2 Developer Portal must NOT run when Priority #1 succeeds")),
@@ -495,12 +520,20 @@ def test_onboarding_priority1_native_runs_before_developer_portal(tmp_path: Path
 
     oauth_p = repo / ".local" / "webex_oauth.json"
     kms_p = repo / ".local" / "webex_kms_keys.json"
-    res = onb.setup_oauth_interactive(repo, oauth_path=oauth_p, kms_path=kms_p, env_path=repo / ".env")
+    res = onb.setup_oauth_interactive(
+        repo,
+        oauth_path=oauth_p,
+        kms_path=kms_p,
+        env_path=repo / ".env",
+        cdp_url="http://127.0.0.1:4444",
+        browse_open_dir=skill_dir,
+    )
     assert res["status"] == "oauth_configured"
     assert res["oauth_mode"] == "webex_web_native"
+    assert res["browser_launcher"] == "browse-open"
     assert res["has_refresh_token"] is True
     assert res["kms_keys_cached"] == 1
-    assert fake_ctx.closed is True
+    assert fake_browser.disconnected is True
     assert json.loads(oauth_p.read_text(encoding="utf-8"))["access_token"] == "tok_ref"
     assert k_uri in WebexKmsKeyStore(path=kms_p).load_keys()
 

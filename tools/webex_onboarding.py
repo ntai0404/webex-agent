@@ -1,12 +1,14 @@
 """Turnkey onboarding & setup pipeline for Webex Agent (`python setup.py`).
 
-Flow: Clone -> Setup -> Login -> Chrome-independent MCP usage:
-1. Ensure required Python packages & Playwright Chromium/Chrome binary.
+Flow: Clone -> Install `/browse-open` -> Setup -> Login Once -> Chrome-independent MCP usage:
+1. Verify required Python packages and the mandatory `/browse-open` skill dependency
+   (`https://github.com/ntai0404/browse-open`) — never silently falls back to launching Chrome via Playwright.
 2. Initialize gitignored local workspace directories & starter templates if missing.
-3. Launch isolated Chrome/Chromium so the user logs into https://web.webex.com/spaces once.
-4. Automatically create/reuse a Webex Developer OAuth2 Integration, complete the local
-   OAuth2 callback exchange, persist `.local/webex_oauth.json` (with rolling refresh_token),
-   sync ONLY `WEBEX_ACCESS_TOKEN` in `.env`, then close Chrome cleanly.
+3. Coordinate with `/browse-open` to reuse or open a Native Chrome CDP session at
+   `https://web.webex.com/spaces` so the user signs in to Webex once.
+4. Attach over CDP to extract `webex_web_native` OAuth2 (`refresh_token` ~90d) + KMS keys
+   (Priority #1, or Developer Portal OAuth2 Priority #2 if requested), persist `.local/webex_oauth.json`
+   and `.local/webex_kms_keys.json`, and sync ONLY `WEBEX_ACCESS_TOKEN` in `.env`.
 5. Auto-configure IDE MCP (`~/.gemini/config/mcp_config.json`) pointing to this repo.
 6. Run live Chrome-free MCP stdio smoke test (`webex_status`, `webex_list_spaces`,
    `webex_get_messages`) verifying read access without keeping Chrome open.
@@ -50,6 +52,16 @@ OAUTH_SCOPES = [
     "meeting:recordings_read",
 ]
 REQUIRED_IMPORTS = ("dotenv", "requests", "websocket", "mcp", "playwright", "cryptography")
+BROWSE_OPEN_REPO_URL = "https://github.com/ntai0404/browse-open"
+DEFAULT_BROWSE_OPEN_PORT = 4444
+
+
+class BrowseOpenDependencyError(RuntimeError):
+    """Raised when the mandatory `browse-open` skill/runtime dependency is missing."""
+
+
+class BrowseOpenActionRequiredError(RuntimeError):
+    """Raised when `/browse-open` requires interactive profile/port selection from the user."""
 
 
 def find_free_port(preferred: int = 4449) -> int:
@@ -104,12 +116,271 @@ def _has_system_chrome() -> bool:
     return any(p.exists() for p in candidates if str(p)) or bool(shutil.which("google-chrome") or shutil.which("chromium"))
 
 
-def install_dependencies(root: Path, *, skip_install: bool = False) -> dict[str, Any]:
-    """Install dependencies from requirements-webex.txt and verify browser runtime."""
+def _validate_browse_open_dir(candidate: Path) -> dict[str, Path] | None:
+    try:
+        resolved = candidate.expanduser().resolve()
+    except Exception:
+        return None
+    skill_md = resolved / "SKILL.md"
+    cli_script = resolved / "scripts" / "browse-open.mjs"
+    mcp_script = resolved / "scripts" / "mcp-server.mjs"
+    if skill_md.is_file() and cli_script.is_file() and mcp_script.is_file():
+        return {
+            "skill_dir": resolved,
+            "skill_md": skill_md,
+            "cli_script": cli_script,
+            "mcp_server_script": mcp_script,
+        }
+    return None
+
+
+def find_browse_open_installation(
+    root: Path,
+    *,
+    mcp_config_path: Path | None = None,
+    browse_open_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Locate the mandatory `browse-open` skill (`https://github.com/ntai0404/browse-open`)."""
+    cfg_path = mcp_config_path or (Path.home() / ".gemini" / "config" / "mcp_config.json")
+    mcp_registered = False
+    mcp_candidates: list[tuple[str, Path]] = []
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            bo_srv = (cfg.get("mcpServers") or {}).get("browse_open")
+            if isinstance(bo_srv, dict):
+                mcp_registered = True
+                for arg in bo_srv.get("args") or []:
+                    if isinstance(arg, str) and arg.lower().endswith("mcp-server.mjs"):
+                        mcp_candidates.append(("mcp_config", Path(arg).expanduser().resolve().parents[1]))
+        except Exception:
+            pass
+
+    candidates: list[tuple[str, Path]] = []
+    if browse_open_dir is not None:
+        # Explicit --browse-open-dir override must fail deterministically if invalid rather than falling back.
+        candidates.append(("arg", Path(browse_open_dir)))
+    else:
+        env_dir = (os.environ.get("BROWSE_OPEN_SKILL_DIR") or "").strip()
+        if env_dir:
+            candidates.append(("env", Path(env_dir)))
+        candidates.append(("workspace_skill", root / ".agents" / "skills" / "browse-open"))
+        candidates.append(("global_skill", Path.home() / ".gemini" / "antigravity" / "skills" / "browse-open"))
+        candidates.append(("global_skill", Path.home() / ".agents" / "skills" / "browse-open"))
+        candidates.extend(mcp_candidates)
+
+    found_source: str | None = None
+    found_paths: dict[str, Path] | None = None
+    for src, cand in candidates:
+        valid = _validate_browse_open_dir(cand)
+        if valid is not None:
+            found_source = src
+            found_paths = valid
+            break
+
+    node_exe = shutil.which("node")
+    missing_reasons: list[str] = []
+    if found_paths is None:
+        missing_reasons.append(
+            "Skill 'browse-open' (SKILL.md + scripts/browse-open.mjs + scripts/mcp-server.mjs) not found "
+            "in .agents/skills/browse-open, ~/.gemini/antigravity/skills/browse-open, or mcp_config.json."
+        )
+    if not node_exe:
+        missing_reasons.append("Node.js runtime (`node`, >=22) not found on PATH.")
+
+    install_instructions = [
+        f"git clone {BROWSE_OPEN_REPO_URL}.git .agents/skills/browse-open",
+        'agy mcp add browse_open -- node "<absolute-skill-dir>/scripts/mcp-server.mjs"',
+    ]
+    return {
+        "installed": found_paths is not None and bool(node_exe),
+        "source": found_source,
+        "skill_dir": str(found_paths["skill_dir"]) if found_paths else None,
+        "skill_md": str(found_paths["skill_md"]) if found_paths else None,
+        "cli_script": str(found_paths["cli_script"]) if found_paths else None,
+        "mcp_server_script": str(found_paths["mcp_server_script"]) if found_paths else None,
+        "mcp_registered": mcp_registered,
+        "node_executable": node_exe,
+        "missing_reasons": missing_reasons,
+        "install_instructions": install_instructions,
+    }
+
+
+def require_browse_open_dependency(
+    root: Path,
+    *,
+    mcp_config_path: Path | None = None,
+    browse_open_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Enforce mandatory `/browse-open` dependency; raise BrowseOpenDependencyError if absent."""
+    info = find_browse_open_installation(
+        root,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
+    )
+    if not info["installed"]:
+        reasons = "; ".join(info["missing_reasons"])
+        cmds = "\n  ".join(info["install_instructions"])
+        raise BrowseOpenDependencyError(
+            f"MISSING_DEPENDENCY: browse-open is required to open Native Chrome for Webex onboarding "
+            f"(no Playwright Chrome fallback is allowed).\n"
+            f"Details: {reasons}\n"
+            f"Install from {BROWSE_OPEN_REPO_URL}:\n"
+            f"  {cmds}"
+        )
+    return info
+
+
+def run_browse_open_cli(
+    cli_script: str,
+    cli_args: list[str],
+    *,
+    node_executable: str = "node",
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Invoke `scripts/browse-open.mjs` and parse its single-JSON stdout contract."""
+    proc = subprocess.run(
+        [node_executable, cli_script, *cli_args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        raise RuntimeError(
+            f"browse-open CLI returned empty stdout (exit={proc.returncode}): {(proc.stderr or '').strip()[:300]}"
+        )
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"browse-open CLI returned non-JSON output (exit={proc.returncode}): {raw[:300]}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"browse-open CLI returned unexpected JSON payload: {raw[:200]}")
+    parsed.setdefault("_returncode", proc.returncode)
+    return parsed
+
+
+def resolve_browse_open_cdp_endpoint(
+    root: Path,
+    *,
+    cdp_url: str | None = None,
+    mcp_config_path: Path | None = None,
+    browse_open_dir: Path | None = None,
+    target_url: str = "https://web.webex.com/spaces",
+) -> dict[str, Any]:
+    """Coordinate with `/browse-open` to reuse or open a Native Chrome CDP session.
+
+    Never launches Chrome via Playwright and never silently chooses profiles/ports when
+    `/browse-open` requires user selection.
+    """
+    bo = require_browse_open_dependency(
+        root,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
+    )
+    requested_cdp = (cdp_url or "").strip().rstrip("/")
+    if requested_cdp and _is_cdp_available(requested_cdp):
+        return {
+            "cdp_url": requested_cdp,
+            "reused_existing_cdp": True,
+            "opened_via_browse_open": False,
+            "browse_open": bo,
+        }
+
+    doctor = run_browse_open_cli(
+        str(bo["cli_script"]),
+        ["doctor"],
+        node_executable=str(bo["node_executable"] or "node"),
+        timeout=30.0,
+    )
+    doc_data = doctor.get("data") or {}
+
+    # 1. Reuse any already-running Native Chrome CDP instance discovered by browse-open doctor
+    for inst in doc_data.get("instances") or []:
+        port = inst.get("port")
+        if port and str(inst.get("kind") or "").lower() == "chrome":
+            cand = f"http://127.0.0.1:{port}"
+            if (not requested_cdp or requested_cdp == cand) and _is_cdp_available(cand):
+                return {
+                    "cdp_url": cand,
+                    "reused_existing_cdp": True,
+                    "opened_via_browse_open": False,
+                    "browse_open": bo,
+                    "instance": inst,
+                }
+
+    # 2. Follow browse-open doctor nextAction strictly
+    next_act = doc_data.get("nextAction") or {}
+    action = str(next_act.get("action") or "").upper()
+    act_args = next_act.get("arguments") or {}
+
+    if action == "OPEN" and act_args.get("userDataDir") and act_args.get("profileDirectory"):
+        port_str = str(act_args.get("port") or DEFAULT_BROWSE_OPEN_PORT)
+        browser_kind = str(act_args.get("browser") or "chrome")
+        open_cli_args = [
+            "open",
+            "--browser",
+            browser_kind,
+            "--user-data-dir",
+            str(act_args["userDataDir"]),
+            "--profile-directory",
+            str(act_args["profileDirectory"]),
+            "--port",
+            port_str,
+            "--timeout",
+            "45000",
+            "--url",
+            target_url,
+        ]
+        print(f"[3/5] Opening Native Chrome via /browse-open (port {port_str}) -> {target_url} ...")
+        open_res = run_browse_open_cli(
+            str(bo["cli_script"]),
+            open_cli_args,
+            node_executable=str(bo["node_executable"] or "node"),
+            timeout=55.0,
+        )
+        if open_res.get("status") != "PASS":
+            err = open_res.get("error") or {}
+            raise BrowseOpenActionRequiredError(
+                f"browse-open open did not succeed (status={open_res.get('status')}, "
+                f"code={err.get('code')}, message={err.get('message')}). "
+                f"Inside an isolated Agent terminal, invoke MCP `browse_open/open` (or run from a regular "
+                f"host terminal) to open Native Chrome at {target_url}, then re-run `python setup.py` "
+                f"(auto-reuses CDP) or `python setup.py --cdp-url http://127.0.0.1:<port>`."
+            )
+        open_data = open_res.get("data") or {}
+        endpoint = str(open_data.get("endpoint") or f"http://127.0.0.1:{port_str}").rstrip("/")
+        if not _is_cdp_available(endpoint):
+            raise RuntimeError(f"browse-open reported PASS but CDP endpoint is unreachable: {endpoint}")
+        return {
+            "cdp_url": endpoint,
+            "reused_existing_cdp": False,
+            "opened_via_browse_open": True,
+            "browse_open": bo,
+            "open_result": open_res,
+        }
+
+    raise BrowseOpenActionRequiredError(
+        f"BROWSE_OPEN_ACTION_REQUIRED ({action or 'UNKNOWN'}): Native Chrome requires interactive "
+        f"profile/port selection through `/browse-open` before Webex onboarding can attach over CDP.\n"
+        f"Next step: run `/browse-open` in your Agent to select your Chrome profile/port and open "
+        f"{target_url}, then run `python setup.py --cdp-url http://127.0.0.1:<port>`."
+    )
+
+
+def install_dependencies(
+    root: Path,
+    *,
+    skip_install: bool = False,
+    mcp_config_path: Path | None = None,
+    browse_open_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Install Python dependencies from requirements-webex.txt and verify mandatory `/browse-open`."""
     missing_before = [pkg for pkg in REQUIRED_IMPORTS if importlib.util.find_spec(pkg) is None]
     req_file = root / "requirements-webex.txt"
     pip_ran = False
-    playwright_browser_installed = False
 
     if not skip_install and req_file.exists():
         print("[1/5] Installing Python dependencies from requirements-webex.txt ...")
@@ -122,24 +393,17 @@ def install_dependencies(root: Path, *, skip_install: bool = False) -> dict[str,
     if missing_after:
         raise RuntimeError(f"Missing required Python packages: {missing_after}")
 
-    # Ensure either system Chrome or Playwright bundled Chromium binary exists
-    if not skip_install and not _has_system_chrome():
-        from playwright.sync_api import sync_playwright
-
-        has_pw_chromium = False
-        with sync_playwright() as p:
-            exe = Path(p.chromium.executable_path)
-            has_pw_chromium = exe.exists()
-        if not has_pw_chromium:
-            print("[1/5] System Chrome not found; installing Playwright Chromium ...")
-            subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"], cwd=root)
-            playwright_browser_installed = True
+    browse_open_info = require_browse_open_dependency(
+        root,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
+    )
 
     return {
         "ok": True,
         "pip_ran": pip_ran,
         "missing_before": missing_before,
-        "playwright_browser_installed": playwright_browser_installed,
+        "browse_open": browse_open_info,
     }
 
 
@@ -626,22 +890,23 @@ def setup_oauth_interactive(
     profile_dir: Path | None = None,
     kms_path: Path | None = None,
     cdp_url: str | None = None,
+    mcp_config_path: Path | None = None,
+    browse_open_dir: Path | None = None,
     prefer_dev_oauth: bool = False,
     login_timeout: float = 300.0,
     force_reauth: bool = False,
     skip_login: bool = False,
 ) -> dict[str, Any]:
-    """Sign into Webex once and configure OAuth2 (Priority #1: native Webex Web OAuth; Priority #2: Developer Portal)."""
+    """Sign into Webex once via `/browse-open` Native Chrome CDP and configure OAuth2 + KMS."""
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
 
-    from tools.webex_headless import launch_persistent_context
     from tools.webex_kms import WebexKmsKeyStore
     from tools.webex_oauth import WebexOAuthManager, update_env_access_token
 
     target_oauth = oauth_path or (root / ".local" / "webex_oauth.json")
     target_env = env_path or (root / ".env")
-    target_profile = profile_dir or (root / ".local" / "webex_runtime_profile")
+    _ = profile_dir  # retained in signature for backward compatibility; onboarding never launches Playwright Chrome
     target_kms = kms_path or (
         (oauth_path.parent / "webex_kms_keys.json") if oauth_path is not None else (root / ".local" / "webex_kms_keys.json")
     )
@@ -675,31 +940,33 @@ def setup_oauth_interactive(
             "has_refresh_token": bool(mgr.get_health().get("has_refresh_token")),
         }
 
+    # Mandatory `/browse-open` Native Chrome CDP resolution (zero Playwright Chrome launch)
+    cdp_info = resolve_browse_open_cdp_endpoint(
+        root,
+        cdp_url=cdp_url,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
+        target_url="https://web.webex.com/spaces",
+    )
+    resolved_cdp = cdp_info["cdp_url"]
+
     from playwright.sync_api import sync_playwright
 
-    attached_cdp = bool(cdp_url and _is_cdp_available(cdp_url))
     with sync_playwright() as p:
-        browser = None
+        print(f"[3/5] Attaching to Native Chrome CDP via /browse-open at {resolved_cdp} ...")
+        browser = p.chromium.connect_over_cdp(resolved_cdp)
         created_tabs: list[Any] = []
-        if attached_cdp and cdp_url:
-            print(f"[3/5] Attaching to running Chrome CDP at {cdp_url} ...")
-            browser = p.chromium.connect_over_cdp(cdp_url)
-            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
-            page = next((pg for pg in ctx.pages if (pg.url or "").startswith("https://web.webex.com")), None)
-            if page is None:
-                page = ctx.new_page()
-                created_tabs.append(page)
-                page.goto("https://web.webex.com/spaces", wait_until="domcontentloaded", timeout=30000)
-        else:
-            print("[3/5] Opening Chrome -> https://web.webex.com/spaces for Webex sign-in ...")
-            ctx = launch_persistent_context(p, target_profile, headless=False)
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = next((pg for pg in ctx.pages if (pg.url or "").startswith("https://web.webex.com")), None)
+        if page is None:
+            page = ctx.new_page()
+            created_tabs.append(page)
             page.goto("https://web.webex.com/spaces", wait_until="domcontentloaded", timeout=30000)
 
         try:
-            if not attached_cdp:
-                print(f"[3/5] Please sign in to Webex in the opened Chrome window (timeout: {int(login_timeout)}s)...")
-
+            print(
+                f"[3/5] Waiting for Webex Web sign-in in Native Chrome ({resolved_cdp}, timeout: {int(login_timeout)}s)..."
+            )
             deadline = time.monotonic() + float(login_timeout)
             logged_in = False
             while time.monotonic() < deadline:
@@ -715,7 +982,7 @@ def setup_oauth_interactive(
                 page.wait_for_timeout(1500)
 
             if not logged_in:
-                raise TimeoutError("Timed out waiting for Webex Web sign-in in browser.")
+                raise TimeoutError("Timed out waiting for Webex Web sign-in in Native Chrome.")
 
             me_info = page.evaluate(
                 """async () => {
@@ -744,23 +1011,22 @@ def setup_oauth_interactive(
                         kms_store=kms_store,
                         target_env=target_env,
                     )
-                    if attached_cdp:
-                        native_res["attached_cdp"] = True
+                    native_res["attached_cdp"] = True
+                    native_res["cdp_url"] = resolved_cdp
+                    native_res["browser_launcher"] = "browse-open"
                     return native_res
                 except Exception as exc:
                     native_error = str(exc)
                     print(f"[3/5] Native Webex Web OAuth unavailable ({native_error}); falling back to Developer Portal...")
 
-            dev_page = page
-            if attached_cdp:
-                dev_page = ctx.new_page()
-                created_tabs.append(dev_page)
+            dev_page = ctx.new_page()
+            created_tabs.append(dev_page)
 
             try:
                 oauth_payload = _automate_developer_oauth(dev_page, root, user_email=user_email)
                 mgr._save_oauth_file(oauth_payload)
                 update_env_access_token(oauth_payload["access_token"], target_env)
-                # Verify rolling refresh_token works purely in Python before closing browser
+                # Verify rolling refresh_token works purely in Python before disconnecting CDP
                 refreshed_tok = mgr.refresh_access_token()
                 me_verify = requests.get(
                     "https://webexapis.com/v1/people/me",
@@ -778,13 +1044,14 @@ def setup_oauth_interactive(
                     "status": "oauth_configured",
                     "oauth_mode": "webex_official_integration",
                     "has_refresh_token": True,
-                    **({"attached_cdp": True} if attached_cdp else {}),
+                    "attached_cdp": True,
+                    "cdp_url": resolved_cdp,
+                    "browser_launcher": "browse-open",
                     **({"native_fallback_reason": native_error} if native_error else {}),
                     "user_name": me_json.get("displayName") or user_name,
                     "user_email": (me_json.get("emails") or [user_email])[0],
                 }
             except Exception as dev_exc:
-                # Enterprise orgs may disable self-service Developer Integrations; persist Webex Web session + notify honestly
                 if user_name:
                     _update_starter_profile_and_state(
                         root,
@@ -793,30 +1060,25 @@ def setup_oauth_interactive(
                     )
                 return {
                     "status": "developer_oauth_blocked",
-                    "oauth_mode": "headless_profile_only",
+                    "oauth_mode": "cdp_session_only",
                     "has_refresh_token": False,
-                    **({"attached_cdp": True} if attached_cdp else {}),
+                    "attached_cdp": True,
+                    "cdp_url": resolved_cdp,
+                    "browser_launcher": "browse-open",
                     "user_name": user_name or None,
                     "user_email": user_email or None,
                     "warning": str(dev_exc),
                 }
         finally:
-            if attached_cdp:
-                for tab in reversed(created_tabs):
-                    try:
-                        tab.close()
-                    except Exception:
-                        pass
-                if browser is not None:
-                    try:
-                        browser.close()
-                    except Exception:
-                        pass
-            else:
+            for tab in reversed(created_tabs):
                 try:
-                    ctx.close()
+                    tab.close()
                 except Exception:
                     pass
+            try:
+                browser.close()
+            except Exception:
+                pass
 
 
 def configure_mcp_client(
@@ -976,11 +1238,17 @@ def run_setup(
     env_path: Path | None = None,
     profile_dir: Path | None = None,
     cdp_url: str | None = None,
+    browse_open_dir: Path | None = None,
     prefer_dev_oauth: bool = False,
 ) -> dict[str, Any]:
     """Execute end-to-end onboarding pipeline and return structured non-secret report."""
     repo_root = (root or Path(__file__).resolve().parent.parent).resolve()
-    deps_res = install_dependencies(repo_root, skip_install=skip_install)
+    deps_res = install_dependencies(
+        repo_root,
+        skip_install=skip_install,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
+    )
     ws_res = ensure_workspace_structure(repo_root, env_path=env_path, profile_dir=profile_dir)
     auth_res = setup_oauth_interactive(
         repo_root,
@@ -988,6 +1256,8 @@ def run_setup(
         env_path=env_path,
         profile_dir=profile_dir,
         cdp_url=cdp_url,
+        mcp_config_path=mcp_config_path,
+        browse_open_dir=browse_open_dir,
         prefer_dev_oauth=prefer_dev_oauth,
         login_timeout=login_timeout,
         force_reauth=force_reauth,
@@ -1035,33 +1305,43 @@ def run_setup(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Turnkey setup & OAuth onboarding for Webex Agent MCP")
-    parser.add_argument("--skip-install", action="store_true", help="Skip pip install and browser binary installation check")
-    parser.add_argument("--skip-login", action="store_true", help="Skip interactive Chrome Webex sign-in if not configured")
+    parser = argparse.ArgumentParser(description="Turnkey setup & OAuth onboarding for Webex Agent MCP (requires /browse-open)")
+    parser.add_argument("--skip-install", action="store_true", help="Skip pip install (still verifies Python packages & /browse-open)")
+    parser.add_argument("--skip-login", action="store_true", help="Skip Webex Chrome login if not configured")
     parser.add_argument("--skip-smoke", action="store_true", help="Skip post-setup MCP read smoke test")
     parser.add_argument("--reauth", action="store_true", help="Force re-authentication even if OAuth2 token is already active")
-    parser.add_argument("--login-timeout", type=float, default=300.0, help="Seconds to wait for user Webex login in Chrome")
+    parser.add_argument("--login-timeout", type=float, default=300.0, help="Seconds to wait for user Webex login in Native Chrome")
     parser.add_argument("--mcp-config", type=Path, default=None, help="Override target mcp_config.json path")
     parser.add_argument("--oauth-path", type=Path, default=None, help="Override target webex_oauth.json path")
     parser.add_argument("--env-path", type=Path, default=None, help="Override target .env path")
     parser.add_argument("--profile-dir", type=Path, default=None, help="Override local browser profile directory")
-    parser.add_argument("--cdp-url", default="", help="Attach to running Chrome CDP endpoint if already signed in (e.g. http://127.0.0.1:4444)")
+    parser.add_argument("--browse-open-dir", type=Path, default=None, help="Override path to installed browse-open skill directory")
+    parser.add_argument("--cdp-url", default="", help="Reuse running Native Chrome CDP endpoint opened via /browse-open (e.g. http://127.0.0.1:4444)")
     parser.add_argument("--prefer-dev-oauth", action="store_true", help="Skip Priority #1 native Webex Web OAuth and use Developer Portal integration instead")
     args = parser.parse_args(argv)
 
-    rep = run_setup(
-        skip_install=args.skip_install,
-        skip_login=args.skip_login,
-        skip_smoke=args.skip_smoke,
-        force_reauth=args.reauth,
-        login_timeout=args.login_timeout,
-        mcp_config_path=args.mcp_config,
-        oauth_path=args.oauth_path,
-        env_path=args.env_path,
-        profile_dir=args.profile_dir,
-        cdp_url=(args.cdp_url or None),
-        prefer_dev_oauth=args.prefer_dev_oauth,
-    )
+    try:
+        rep = run_setup(
+            skip_install=args.skip_install,
+            skip_login=args.skip_login,
+            skip_smoke=args.skip_smoke,
+            force_reauth=args.reauth,
+            login_timeout=args.login_timeout,
+            mcp_config_path=args.mcp_config,
+            oauth_path=args.oauth_path,
+            env_path=args.env_path,
+            profile_dir=args.profile_dir,
+            cdp_url=(args.cdp_url or None),
+            browse_open_dir=args.browse_open_dir,
+            prefer_dev_oauth=args.prefer_dev_oauth,
+        )
+    except BrowseOpenDependencyError as exc:
+        print(f"\n[ERROR] {exc}", file=sys.stderr)
+        return 2
+    except BrowseOpenActionRequiredError as exc:
+        print(f"\n[ACTION REQUIRED] {exc}", file=sys.stderr)
+        return 3
+
     if rep.get("smoke_error") and not args.skip_smoke:
         return 1
     return 0

@@ -102,6 +102,7 @@ def test_required_workspace_structure_and_no_fake_agents():
         ".agents/skills/webex-support-draft/SKILL.md",
         ".agents/skills/verify-evidence/SKILL.md",
         ".agents/playbooks/checkin.md",
+        ".agents/playbooks/onboarding.md",
         ".agents/playbooks/investigation.md",
         ".agents/playbooks/verify-and-evidence.md",
         ".agents/playbooks/session-pickup.md",
@@ -118,12 +119,17 @@ def test_required_workspace_structure_and_no_fake_agents():
 
 
 def test_markdown_relative_links_resolve():
+    external_skill_dir = (ROOT / ".agents" / "skills" / "browse-open").resolve()
     md_files = [
         ROOT / "AGENTS.md",
         ROOT / "README.md",
         ROOT / "tools" / "README.md",
         ROOT / "docs" / "WORKSPACE_STRUCTURE.md",
-        *(ROOT / ".agents").rglob("*.md"),
+        *(
+            p
+            for p in (ROOT / ".agents").rglob("*.md")
+            if external_skill_dir not in p.resolve().parents and p.resolve() != external_skill_dir
+        ),
     ]
     broken = []
     for md in md_files:
@@ -156,6 +162,7 @@ def test_agents_md_poteto_mode_dispatch_and_budget():
         "Read-Playbook-First",
         "Playbook / Skill Verification Gate",
         ".agents/playbooks/checkin.md",
+        ".agents/playbooks/onboarding.md",
         ".agents/playbooks/investigation.md",
         ".agents/playbooks/verify-and-evidence.md",
         ".agents/playbooks/session-pickup.md",

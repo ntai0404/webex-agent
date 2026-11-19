@@ -8,6 +8,7 @@ On every request, classify and route cleanly:
 
 1. **Check for a Matching Playbook (`.agents/playbooks/`):**
    - **Check-in / Webex scan** (`"có gì mới"`, `"check tin nhắn"`, `"theo dõi chủ đề"`): read & follow **only** [.agents/playbooks/checkin.md](.agents/playbooks/checkin.md) first (do **not** pre-load `STATE.md`, `directory.md`, `SKILL.md`, or Python source before MCP).
+   - **Setup / Onboarding / Re-auth** (`"setup"`, `"cài đặt"`, `"đăng nhập Webex"`, `"reauth"`): read & follow [.agents/playbooks/onboarding.md](.agents/playbooks/onboarding.md) (requires `/browse-open` for Native Chrome CDP; never launch Chrome via Playwright).
    - **Read-only investigation / audit** (`"tại sao"`, `"kiểm tra xem"`, `"ai tạo..."`, `"đối chiếu"`, debugging code/logs/failing MCP): read & follow [.agents/playbooks/investigation.md](.agents/playbooks/investigation.md).
    - **Post-change verification** (after any workspace/code/config edit): read & follow [.agents/playbooks/verify-and-evidence.md](.agents/playbooks/verify-and-evidence.md).
    - **Resume prior session** (`"tiếp tục"`, `"continue"`, cold-start pickup): read & follow [.agents/playbooks/session-pickup.md](.agents/playbooks/session-pickup.md).
