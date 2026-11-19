@@ -81,21 +81,23 @@ def test_global_mcp_config_matches_live_script():
     if not cfg_path.exists():
         return
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    srv = cfg["mcpServers"]["webex_web"]
-    assert Path(srv["args"][0]).resolve() == (ROOT / "mcp" / "webex_web_mcp.py").resolve()
-    assert Path(srv["args"][0]).exists()
+    srv = (cfg.get("mcpServers") or {}).get("webex_web")
+    if not srv:
+        return
+    configured = Path(srv["args"][0]).resolve()
+    # Machine-specific global config: only meaningful when it points at this checkout.
+    if configured.parent.parent != ROOT.resolve():
+        return
+    assert configured == (ROOT / "mcp" / "webex_web_mcp.py").resolve()
+    assert configured.exists()
 
 
 def test_required_workspace_structure_and_no_fake_agents():
     required_paths = [
         "AGENTS.md",
         "README.md",
-        "context/STATE.md",
-        "context/DECISIONS.md",
-        "context/PROFILE.md",
-        "context/domain-overview.md",
-        "context/directory.md",
-        "context/handoffs",
+        "setup.py",
+        "requirements-webex.txt",
         ".agents/skills/webex-checkin/SKILL.md",
         ".agents/skills/webex-support-draft/SKILL.md",
         ".agents/skills/verify-evidence/SKILL.md",
@@ -106,9 +108,6 @@ def test_required_workspace_structure_and_no_fake_agents():
         ".agents/playbooks/pause-safely.md",
         "tools/README.md",
         "tools/legacy/MANIFEST.md",
-        "records/MANIFEST.json",
-        "records/evidence/downloads_catalog.json",
-        "records/decisions.tsv",
         "docs/WORKSPACE_STRUCTURE.md",
     ]
     for rel in required_paths:
@@ -134,6 +133,13 @@ def test_markdown_relative_links_resolve():
             if target.startswith(("http://", "https://", "#")):
                 continue
             resolved = (md.parent / target).resolve()
+            try:
+                top = resolved.relative_to(ROOT.resolve()).parts[0]
+            except ValueError:
+                top = ""
+            # context/ and records/ are local-only (gitignored, created by setup.py)
+            if top in ("context", "records"):
+                continue
             if not resolved.exists():
                 broken.append(f"{md.relative_to(ROOT)} -> {target}")
     assert not broken, f"Broken markdown links: {broken}"
