@@ -1,0 +1,67 @@
+.env
+.env.*
+!.env.example
+
+# Secrets, access tokens, API keys and local auth state
+*.pem
+*.key
+*token*.txt
+*token*.json
+*access_token*
+*refresh_token*
+*credential*.json
+*credentials*.json
+*secret*.json
+*session*.json
+storage_state*.json
+auth*.json
+clipboard*.txt
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local runtime state & legacy browser artifacts
+.local/
+bot_profile/
+test_cookies*.sqlite
+*.sqlite
+google_login_dump.html
+page.html
+page_dump.html
+debug_webex_login_*.png
+chrome_stealer.py
+save_clipboard_token.py
+test_token.py
+test_tokens.py
+webex_token_bot.py
+debug_login.py
+debug_login_flow.py
+debug_profile.py
+
+# Private business records, internal context datasets & legacy credential/key helpers
+records/
+context/
+tools/legacy/auth/
+tools/legacy/archive/
+docs/LEGACY_CLEANUP_REPORT.md
+.gemini/
+*.tmp
+*.bak
+*.rar
+*.zip
+
+# Downloaded/generated data and temporary output
+downloads/
+tmp/
+*.log
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
