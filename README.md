@@ -77,10 +77,11 @@ python setup.py
 4. Attaches over CDP to your Native Chrome session (never launching Playwright Chrome), extracts your self-refreshing `webex_web_native` OAuth2 session (`refresh_token` ~90 days) and initial KMS cache into `.local/webex_oauth.json` and `.local/webex_kms_keys.json` — **no Developer Portal bot/integration required** (falling back to Developer Portal OAuth2 only if needed) — and writes `webex_web` into `~/.gemini/config/mcp_config.json`.
 5. Runs a live **Chrome-free** MCP stdio smoke test (`webex_status`, `webex_list_spaces`, `webex_get_messages`).
 
-### 3. Open workspace & reload MCP in your IDE
+### 3. Open workspace in any AI Agent Framework (Zero-Config or MCP)
 
-- **Antigravity IDE:** Open this cloned folder as your workspace (so `AGENTS.md`, `.agents/skills/`, and `.agents/playbooks/` load automatically), then **reload/restart the IDE** if it was already open so the `webex_web` MCP server starts.
-- **Cursor / Claude Desktop / other MCP clients:** Either pass `--mcp-config <path-to-client-config.json>` to `setup.py`, or add this server entry manually:
+- **Zero-Config on any AI Agent Framework (Codex, Claude Code, OpenCode, Cursor, CLI agents):** Open this folder directly as your workspace. Even without registering an MCP server in your client, agents following [`AGENTS.md`](AGENTS.md) and [`.agents/playbooks/checkin.md`](.agents/playbooks/checkin.md) automatically invoke the built-in CLI runner (`python mcp/webex_web_mcp.py <tool_name> [--param value ...]`) on the first turn using `.local/` credentials.
+- **Antigravity IDE:** Automatically configured by `setup.py` (`~/.gemini/config/mcp_config.json`); reload/restart the IDE if it was already open so the `webex_web` MCP server starts.
+- **Optional MCP registration for Cursor / Claude Desktop / other MCP clients:** Either pass `--mcp-config <path-to-client-config.json>` to `setup.py`, or add this server entry manually:
   ```json
   {
     "mcpServers": {

@@ -9,7 +9,7 @@ description: >-
 
 # Webex Check-in & Multimodal Audit
 
-Follow this procedure when performing deep multimodal attachment audits, meeting checks, or troubleshooting verification tiers. For routine check-ins, [the Check-in Playbook](../../playbooks/checkin.md) alone is sufficient—do **not** pre-read this skill, `context/STATE.md`, [context directory](../../../context/directory.md) (use only on demand if room resolution needs UUID disambiguation), or Python source before calling MCP.
+Follow this procedure when performing deep multimodal attachment audits, meeting checks, or troubleshooting verification tiers. For routine check-ins, [the Check-in Playbook](../../playbooks/checkin.md) alone is sufficient—do **not** pre-read this skill, `context/STATE.md`, [context directory](../../../context/directory.md) (use only on demand if room resolution needs UUID disambiguation), or Python source before calling `webex_web` (via MCP tool if mounted, or `python mcp/webex_web_mcp.py <tool_name> ...` on any harness where MCP is not registered).
 
 ## 1. Verify Session & Freshness Baseline
 

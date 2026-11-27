@@ -1700,5 +1700,122 @@ def webex_send_message(
     }
 
 
+def _coerce_cli_val(raw_val: str, default_val: Any) -> Any:
+    if isinstance(default_val, bool):
+        low = raw_val.strip().lower()
+        if low in ("1", "true", "yes", "y", "on"):
+            return True
+        if low in ("0", "false", "no", "n", "off"):
+            return False
+        raise ValueError(f"Invalid boolean value: {raw_val!r}")
+    if isinstance(default_val, int):
+        return int(raw_val)
+    return raw_val
+
+
+def _run_cli(argv: list[str]) -> int:
+    """Direct CLI tool runner for non-MCP harnesses (e.g. Codex, CLI agents)."""
+    import inspect
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    tool_registry = {
+        "webex_status": webex_status,
+        "webex_list_spaces": webex_list_spaces,
+        "webex_check_meetings": webex_check_meetings,
+        "webex_recent_updates": webex_recent_updates,
+        "webex_search_messages": webex_search_messages,
+        "webex_get_messages": webex_get_messages,
+        "webex_get_thread": webex_get_thread,
+        "webex_download_attachment": webex_download_attachment,
+        "webex_send_message": webex_send_message,
+    }
+
+    args = list(argv)
+    if args[0] == "--call":
+        args.pop(0)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(
+            json.dumps(
+                {
+                    "usage": "python mcp/webex_web_mcp.py <tool_name> [--param value ... | --args '<json>']",
+                    "available_tools": list(tool_registry.keys()),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    tool_name = args.pop(0).strip()
+    fn = tool_registry.get(tool_name)
+    if fn is None:
+        sys.stderr.write(f"Unknown tool {tool_name!r}. Available: {', '.join(tool_registry)}\n")
+        return 2
+
+    sig = inspect.signature(fn)
+    kwargs: dict[str, Any] = {}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--args":
+            if i + 1 >= len(args):
+                sys.stderr.write("--args requires a JSON object string\n")
+                return 2
+            parsed = json.loads(args[i + 1])
+            if not isinstance(parsed, dict):
+                sys.stderr.write("--args must decode to a JSON object\n")
+                return 2
+            kwargs.update(parsed)
+            i += 2
+            continue
+        if tok.startswith("--"):
+            key_raw = tok[2:]
+            if "=" in key_raw:
+                k_part, v_part = key_raw.split("=", 1)
+                norm_key = k_part.replace("-", "_")
+                param = sig.parameters.get(norm_key)
+                if param is None:
+                    sys.stderr.write(f"Unknown parameter {k_part!r} for {tool_name}\n")
+                    return 2
+                default_val = None if param.default is inspect.Parameter.empty else param.default
+                kwargs[norm_key] = _coerce_cli_val(v_part, default_val)
+                i += 1
+                continue
+            norm_key = key_raw.replace("-", "_")
+            param = sig.parameters.get(norm_key)
+            if param is None:
+                sys.stderr.write(f"Unknown parameter {key_raw!r} for {tool_name}\n")
+                return 2
+            default_val = None if param.default is inspect.Parameter.empty else param.default
+            if isinstance(default_val, bool) and (i + 1 >= len(args) or args[i + 1].startswith("--")):
+                kwargs[norm_key] = True
+                i += 1
+                continue
+            if i + 1 >= len(args):
+                sys.stderr.write(f"Missing value for {tok}\n")
+                return 2
+            kwargs[norm_key] = _coerce_cli_val(args[i + 1], default_val)
+            i += 2
+            continue
+        if tok.startswith("{") and tok.endswith("}"):
+            parsed = json.loads(tok)
+            if not isinstance(parsed, dict):
+                sys.stderr.write("Positional JSON argument must decode to an object\n")
+                return 2
+            kwargs.update(parsed)
+            i += 1
+            continue
+        sys.stderr.write(f"Unexpected argument: {tok!r}\n")
+        return 2
+
+    result = fn(**kwargs)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        raise SystemExit(_run_cli(sys.argv[1:]))
     mcp.run(transport="stdio")

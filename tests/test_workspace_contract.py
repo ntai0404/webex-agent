@@ -170,10 +170,58 @@ def test_agents_md_poteto_mode_dispatch_and_budget():
         ".agents/skills/webex-checkin/SKILL.md",
         ".agents/skills/webex-support-draft/SKILL.md",
         ".agents/skills/verify-evidence/SKILL.md",
+        "python mcp/webex_web_mcp.py",
         "/skill",
         "BLOCKED",
     ):
         assert required in raw, f"AGENTS.md missing poteto-mode requirement: {required}"
+
+
+def test_cross_harness_cli_runner_and_checkin_fallback_contract(monkeypatch, capsys):
+    checkin_raw = (ROOT / ".agents" / "playbooks" / "checkin.md").read_text(encoding="utf-8")
+    assert "python mcp/webex_web_mcp.py webex_recent_updates --since_date_vn" in checkin_raw
+    assert "helper_unknown_error" in checkin_raw
+
+    captured_kwargs = {}
+
+    def _fake_recent_updates(
+        since_date_vn: str = "",
+        room_filter: str = "",
+        max_rooms: int = 15,
+        limit_per_room: int = 20,
+        include_reactions: bool = False,
+        cdp_url: str = "http://127.0.0.1:4444",
+    ):
+        captured_kwargs.update(
+            {
+                "since_date_vn": since_date_vn,
+                "room_filter": room_filter,
+                "max_rooms": max_rooms,
+                "limit_per_room": limit_per_room,
+                "include_reactions": include_reactions,
+                "cdp_url": cdp_url,
+            }
+        )
+        return {"since_date_vn": since_date_vn, "rooms_matched": 4, "status": "VERIFIED"}
+
+    monkeypatch.setattr(mcp_mod, "webex_recent_updates", _fake_recent_updates)
+    rc = mcp_mod._run_cli(
+        [
+            "webex_recent_updates",
+            "--since-date-vn",
+            "2026-11-27",
+            "--max_rooms",
+            "8",
+            "--include-reactions",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["since_date_vn"] == "2026-11-27"
+    assert out["status"] == "VERIFIED"
+    assert captured_kwargs["since_date_vn"] == "2026-11-27"
+    assert captured_kwargs["max_rooms"] == 8
+    assert captured_kwargs["include_reactions"] is True
 
 
 def _unwrap_arg_path(raw_val: object) -> str:
